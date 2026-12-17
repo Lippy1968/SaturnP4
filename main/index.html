@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saturn P4</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 system-ui,sans-serif;--bg:#11171e;--panel:#19232e;--edge:#304253;--fg:#e9f0f6;--muted:#9fb2c5;--accent:#63d8bf;--warn:#f9c577}
+*{box-sizing:border-box}body{margin:0;color:var(--fg);background:var(--bg)}
+main{max-width:980px;margin:auto;padding:28px 22px 48px}header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:24px}h1{font-size:24px;letter-spacing:-.8px;margin:0}h2{font-size:16px;margin:0 0 12px;color:var(--fg)}p{margin:7px 0;color:var(--muted)}.tag{font-size:12px;color:var(--accent);border:1px solid #366b60;background:#18332f;padding:4px 8px;border-radius:5px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.card{background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:18px;margin-bottom:14px}.grid .card{margin:0}.label{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}.value{font-size:25px;font-weight:600;overflow-wrap:anywhere}.wide{grid-column:1/-1}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row input{flex:1;min-width:130px}button,input{font:inherit;border-radius:6px;color:var(--fg);background:#111c25;border:1px solid var(--edge);padding:9px 12px}button{cursor:pointer;background:#23384a}button.primary{background:var(--accent);color:#082c25;border-color:var(--accent);font-weight:650}button:disabled{opacity:.4;cursor:not-allowed}.danger{color:#fda8ae;border-color:#70454e}progress{width:100%;height:12px;accent-color:var(--accent)}.notice{border-left:3px solid var(--warn);padding:9px 12px;background:#342e24;color:#f1d7a8;font-size:13px;margin:14px 0}.status{font-size:13px;min-height:22px;white-space:pre-wrap;color:var(--muted)}.status[data-error="true"]{color:#fda8ae}table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:10px 5px;text-align:left;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}th{color:var(--muted);font-weight:500}td:last-child,th:last-child{text-align:right}hr{border:0;border-top:1px solid var(--edge);margin:15px 0}small{color:var(--muted)}.hidden{display:none!important}
+@media(max-width:600px){main{padding:16px}.grid{grid-template-columns:1fr}.card{padding:15px}.wide{grid-column:auto}}
+</style>
+</head>
+<body><main>
+<header><h1>Saturn P4</h1><span class="tag" id="connection">Not connected</span></header>
+<section class="card" id="authCard">
+  <h2>Connect to controller</h2>
+  <div class="row"><input type="password" id="key" autocomplete="off" placeholder="Dashboard key" maxlength="128"><button class="primary" id="connect">Connect</button></div>
+  <p>Use the key set when building the firmware. Private LAN only.</p>
+</section>
+<div id="dashboard" class="hidden">
+<div class="grid">
+<section class="card">
+  <div class="label">Printer state</div><div class="value" id="state">Unknown</div><p id="uart">UART —</p>
+  <div class="label">Selected file</div><div id="selected">—</div>
+</section>
+<section class="card">
+  <div class="label">Firmware byte progress (not layer count)</div><div class="value" id="percent">—</div>
+  <progress id="printProgress" value="0" max="100"></progress>
+  <p id="z">Z position —</p>
+</section>
+<section class="card wide">
+  <h2>Storage ownership</h2>
+  <div class="row"><strong id="mode">Unknown</strong><small id="sdState"></small></div>
+  <div class="notice">Disconnect the USB cable from the printer and check it is idle before switching modes. Never switch during printing or an upload. This changes the mode and restarts the ESP32.</div>
+  <div class="row"><button id="uploadMode">Switch to upload mode</button><button id="printerMode">Switch to printer mode</button></div>
+</section>
+<section class="card wide" id="filesCard">
+  <h2>Print files</h2>
+  <div class="row"><input id="file" type="file" accept=".ctb"><button class="primary" id="send" disabled>Upload</button><button id="refresh">Refresh</button></div>
+  <progress id="uploadProgress" value="0" max="100" class="hidden"></progress>
+  <div class="status" id="uploadStatus" role="status"></div>
+  <table><thead><tr><th>Filename</th><th>Size</th></tr></thead><tbody id="files"></tbody></table>
+  <p>File operations are available only in upload mode. Existing files are not overwritten.</p>
+</section>
+<section class="card wide hidden" id="controlCard">
+  <h2>Experimental controls</h2>
+  <div class="notice">Confirm the plate, vat and printer are ready in person. A command being sent does not mean it executed. Use the physical controls if status is uncertain.</div>
+  <div class="row"><input id="startFile" placeholder="Exact CTB filename"><button id="start" class="primary">Start</button><button id="pause">Pause</button><button id="resume">Resume</button><button id="cancel" class="danger">Cancel</button></div>
+</section>
+</div>
+</div>
+<div id="message" class="status" role="status"></div>
+</main>
+<script>
+"use strict";
+const byId=id=>document.getElementById(id);
+let key="", current=null, busy=false, timer=null, polling=false, generation=0;
+const msg=(text,isError=false)=>{byId("message").textContent=text;byId("message").dataset.error=String(isError)};
+function lockUi(){
+  const up=current?.mode==="upload"&&current?.storage_ready;
+  byId("send").disabled=busy||!up||!byId("file").files.length;
+  byId("file").disabled=busy||!up;
+  byId("refresh").disabled=busy||!up;
+  const maySwitch=current&&(current.confirmed?current.state==="idle":!current.uart_enabled);
+  byId("uploadMode").disabled=busy||!maySwitch||current?.mode==="upload";
+  byId("printerMode").disabled=busy||!maySwitch||current?.mode==="printer";
+  const controls=current?.controls_enabled&&current.confirmed&&!busy;
+  for(const [act,states] of Object.entries({start:["idle"],pause:["printing"],resume:["paused"],cancel:["starting","printing","paused"]})){
+    byId(act).disabled=!controls||!states.includes(current?.state);
+  }
+}
+async function api(path,opts={}){
+  const res=await fetch(path,{...opts,cache:"no-store",headers:{"X-Saturn-Key":key,...opts.headers}});
+  if(!res.ok)throw new Error(await res.text()||("HTTP "+res.status));
+  return res;
+}
+function render(s){
+  current=s;
+  byId("connection").textContent="Connected";
+  byId("dashboard").classList.remove("hidden");
+  byId("authCard").classList.add("hidden");
+  byId("state").textContent=s.confirmed?s.state[0].toUpperCase()+s.state.slice(1):"Unknown";
+  byId("uart").textContent=s.uart_enabled?(s.confirmed?"UART response confirmed":s.uart_initialized?"No valid UART response":"UART initialization failed"):"UART disabled (bench mode)";
+  byId("selected").textContent=s.filename||"—";
+  const pct=s.confirmed&&s.total_bytes>0?100*s.current_bytes/s.total_bytes:null;
+  byId("percent").textContent=pct===null?"—":Math.min(100,pct).toFixed(1)+"%";
+  byId("printProgress").value=pct??0;
+  byId("z").textContent=s.z_mm==null?"Z position —":"Z position "+s.z_mm.toFixed(3)+" mm (includes lift motion)";
+  byId("mode").textContent=s.mode==="printer"?"Printer / USB drive":"Upload / local FAT32";
+  byId("sdState").textContent=s.storage_ready?"SD ready":"SD unavailable";
+  byId("controlCard").classList.toggle("hidden",!s.controls_enabled);
+  byId("filesCard").classList.toggle("hidden",s.mode!=="upload");
+  lockUi();
+}
+async function poll(version=generation){
+  if(busy||polling||!key)return;
+  polling=true;
+  try {
+    const previouslyConnected=!!current;
+    const state=await (await api("/api/status")).json();
+    if(version===generation){render(state); if(!previouslyConnected)await files()}
+  } catch(e) {
+    if(version===generation){current=null;byId("connection").textContent="Disconnected";byId("authCard").classList.remove("hidden");msg(e.message,true);lockUi()}
+  } finally{polling=false}
+}
+async function files(){
+  if(busy||current?.mode!=="upload"||!current.storage_ready)return;
+  try{
+    const result=await(await api("/api/files")).json();
+    byId("files").replaceChildren();
+    for(const f of result.files){
+      const tr=document.createElement("tr"),a=document.createElement("td"),b=document.createElement("td");
+      a.textContent=f.name;b.textContent=(f.size/1048576).toFixed(2)+" MB";tr.append(a,b);byId("files").append(tr)
+    }
+    if(result.truncated)msg("Showing first 200 supported files.");
+  }catch(e){msg(e.message,true)}
+}
+byId("connect").onclick=async()=>{
+  if(busy||polling)return;
+  current=null;
+  const entered=byId("key").value.trim();if(!entered)return;
+  key=entered;generation++;clearInterval(timer);msg("Connecting…");
+  await poll();if(current){msg("");await files();timer=setInterval(()=>poll(),4000)}
+};
+byId("file").onchange=lockUi;
+byId("refresh").onclick=files;
+byId("send").onclick=()=>{
+  const file=byId("file").files[0];if(!file||busy)return;
+  if(!/^[A-Za-z0-9_ -][A-Za-z0-9_. -]{0,155}\.ctb$/i.test(file.name)||file.name.includes("..")){
+    msg("Use a simple ASCII CTB filename.",true);return
+  }
+  busy=true;lockUi();msg("");byId("uploadStatus").textContent="Uploading "+file.name;
+  const bar=byId("uploadProgress");bar.classList.remove("hidden");bar.value=0;
+  const xhr=new XMLHttpRequest();xhr.open("POST","/api/upload");
+  xhr.setRequestHeader("X-Saturn-Key",key);xhr.setRequestHeader("X-Filename",file.name);
+  xhr.upload.onprogress=e=>{if(e.lengthComputable){bar.value=100*e.loaded/e.total;byId("uploadStatus").textContent=e.loaded===e.total?"Transfer sent — saving to SD card…":"Uploading "+Math.floor(100*e.loaded/e.total)+"%"}};
+  xhr.upload.onload=()=>{byId("uploadStatus").textContent="Transfer sent — saving to SD card…"};
+  xhr.onload=()=>{const ok=xhr.status===201;byId("uploadStatus").textContent=ok?"Saved successfully":xhr.responseText||"Upload failed";byId("uploadStatus").dataset.error=String(!ok);if(ok){bar.value=100;byId("file").value=""}};
+  xhr.onerror=()=>{byId("uploadStatus").textContent="Connection lost. Check file list before retrying.";byId("uploadStatus").dataset.error="true"};
+  xhr.onabort=xhr.onerror;
+  xhr.onloadend=async()=>{busy=false;lockUi();await poll();await files()};
+  xhr.send(file);
+};
+async function switchMode(mode){
+  if(busy||!confirm("Is the printer idle and the USB data cable physically disconnected from it? Switching restarts the ESP32."))return;
+  busy=true;lockUi();msg("Switching storage mode…");
+  try{
+    const res=await api("/api/mode",{method:"POST",headers:{"X-Storage-Mode":mode,"X-Saturn-Confirm":"usb-disconnected-and-idle"}});
+    msg(await res.text()+" Wait for Wi-Fi, then reconnect.");current=null;
+  }catch(e){msg(e.message+" Check the displayed mode before trying again.",true)}
+  finally{busy=false;lockUi()}
+}
+byId("uploadMode").onclick=()=>switchMode("upload");byId("printerMode").onclick=()=>switchMode("printer");
+for(const action of ["start","pause","resume","cancel"]){
+  byId(action).onclick=async()=>{
+    if(busy||!confirm("Are you physically supervising the printer and ready to "+action+"?"))return;
+    busy=true;lockUi();
+    const h={"X-Printer-Action":action,"X-Saturn-Confirm":"printer-physically-supervised"};
+    if(action==="start")h["X-Filename"]=byId("startFile").value;
+    try{msg(await(await api("/api/control",{method:"POST",headers:h})).text())}
+    catch(e){msg(e.message+" Do not blindly retry. Inspect the printer.",true)}
+    finally{busy=false;lockUi();await poll()}
+  };
+}
+lockUi();
+</script></body></html>

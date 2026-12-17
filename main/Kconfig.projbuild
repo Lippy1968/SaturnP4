@@ -1,0 +1,52 @@
+menu "Saturn P4 controller"
+    config SATURN_WIFI_SSID
+        string "2.4 GHz Wi-Fi SSID (empty disables Wi-Fi)"
+        default ""
+    config SATURN_WIFI_PASSWORD
+        string "Wi-Fi passphrase"
+        default ""
+    config SATURN_API_KEY
+        string "Private dashboard key (minimum 16 characters)"
+        default ""
+        help
+            Set a unique random key. The HTTP server remains disabled if the
+            key is too short. Use only on a trusted private network.
+    config SATURN_INITIAL_PRINTER_MODE
+        bool "First boot USB printer mode (bench test only)"
+        default n
+        help
+            Applies only while no saved owner exists in NVS. Disconnect all
+            USB hosts before flashing, and ensure printer is idle.
+    config SATURN_UART_ENABLE
+        bool "Enable read-only ChiTu UART polling"
+        default n
+    config SATURN_UART_TX
+        int "ESP32-P4 UART TX GPIO"
+        range 0 54
+        default 21
+        depends on SATURN_UART_ENABLE
+    config SATURN_UART_RX
+        int "ESP32-P4 UART RX GPIO"
+        range 0 54
+        default 20
+        depends on SATURN_UART_ENABLE
+    config SATURN_ALLOW_CONTROLS
+        bool "Enable experimental start/pause/resume/cancel commands"
+        default n
+        depends on SATURN_UART_ENABLE
+        help
+            Only enable after bench testing UART, MSC and passive monitoring.
+            Physical supervision and confirmation are required. Never retry
+            motion commands automatically.
+    config SATURN_SD_LDO_CHANNEL
+        int "SD I/O power LDO channel (0 = external power)"
+        range 0 4
+        default 4
+        help
+            Intended for Waveshare ESP32-P4-Module-DEV-KIT. Check schematic for
+            your hardware revision before changing this.
+    config SATURN_UPLOAD_MAX_MB
+        int "Max uploaded CTB size in MiB"
+        range 1 1024
+        default 512
+endmenu
