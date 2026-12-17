@@ -1,24 +1,43 @@
 name: Firmware checks
+
 on:
   push:
   pull_request:
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   host-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: bash ./tests/run_tests.sh
+
+      - name: Run host tests
+        run: bash ./tests/run_tests.sh
+
   esp32p4:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build with ESP-IDF 5.5.2
+
+      - name: Build with ESP-IDF 5.5.5
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v5.5.2
+          esp_idf_version: v5.5.5
           target: esp32p4
-          command: idf.py build
-      # Default CI leaves Wi-Fi and UART disabled. Never publish credentials.
+          command: python -m pip show idf-component-manager && idf.py build
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SaturnP4-firmware
+          if-no-files-found: error
+          path: |
+            build/*.bin
+            build/bootloader/*.bin
+            build/partition_table/*.bin
+            build/flasher_args.json
+            build/flash_args
+            dependencies.lock
